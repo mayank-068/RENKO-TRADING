@@ -1,0 +1,5 @@
+Strategy Exit Variant,Total Trades,Win Rate (%),Profit Factor,Net PnL (Rs),Avg Net / Trade (Rs),Max Drawdown (Rs)
+1. User Strategy: 5m 20 EMA Exit (Trailing Dynamic Exit),119,36.13,0.8,-103753.87,-871.88,187160.64
+2. User Strategy + Initial Structural SL (PDH),119,23.53,0.62,-143661.54,-1207.24,185925.31
+3. Benchmark: Pure EOD Trend Ride (15:15 Close),119,42.02,0.8,-153304.0,-1288.27,341393.23
+4. Benchmark: Fixed 2R Profit Target + Initial SL,119,25.21,0.53,-183070.79,-1538.41,185996.47

@@ -1,0 +1,3 @@
+Asset,Strategy,Trades,Win Rate (%),Profit Factor,Net Profit ($),Max Drawdown ($),Total Fees ($)
+BTC,Macro-Renko Filtered 0 DTE Option Selling,350,41.43,0.843,-2761.56,7757.99,19883.83
+ETH,Macro-Renko Filtered 0 DTE Option Selling,350,32.86,0.707,-1617.35,2212.23,6371.27

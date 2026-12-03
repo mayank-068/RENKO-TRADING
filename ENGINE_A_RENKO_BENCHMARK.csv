@@ -1,0 +1,4 @@
+Cohort,Signals,Win Rate 60m (%),Avg Ret 15m (%),Avg Ret 30m (%),Avg Ret 60m (%),Avg MFE 60m (%),Avg MAE 60m (%),MFE/MAE Ratio
+All Renko Direction Signals (1-Brick),95736,49.84,-0.005,0.003,0.012,0.741,0.731,1.01
+Confirmed Trend (>= 2 Bricks),46230,49.91,-0.011,0.007,0.021,0.834,0.816,1.02
+Strong Trend (>= 3 Bricks),21769,49.8,-0.017,0.003,0.021,0.947,0.926,1.02

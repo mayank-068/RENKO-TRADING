@@ -1,0 +1,10 @@
+Strategy / Cohort,Trades,Win Rate (%),Profit Factor,Net PnL (Rs),Avg Net/Trade (Rs),Max Drawdown (Rs)
+1. Breakout Long (Pure EOD Ride),99,42.42,0.95,-25827.3,-260.88,238448.24
+2. Breakout Long (Structural SL + EOD),99,28.28,0.69,-110726.62,-1118.45,203475.75
+3. Breakout Long (Structural SL + 2R Target),99,34.34,0.72,-91345.48,-922.68,145758.6
+4. Breakdown Short (Pure EOD Ride),100,45.0,1.02,7782.64,77.83,200109.18
+5. Breakdown Short (Structural SL + EOD),100,31.0,0.94,-24462.84,-244.63,129569.62
+6. Breakdown Short (Structural SL + 2R Target),100,36.0,0.76,-80859.6,-808.6,127585.34
+7. Combined Bidirectional (Pure EOD Ride),199,43.72,0.98,-18044.66,-90.68,302608.14
+8. Combined Bidirectional (Structural SL + EOD),199,29.65,0.82,-135189.46,-679.34,302839.5
+9. Combined Bidirectional (Structural SL + 2R Target),199,35.18,0.74,-172205.08,-865.35,241696.22

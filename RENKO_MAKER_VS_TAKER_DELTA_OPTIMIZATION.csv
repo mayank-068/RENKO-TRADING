@@ -1,0 +1,9 @@
+Coin,Scenario,Win Rate (%),Gross Win ($),Gross Loss ($),Profit Factor,Net Profit ($),Max Drawdown ($)
+BTC,Delta 0.12 (Far OTM) - Taker (0.03%),76.9,47427.98,31566.48,1.502,15861.5,6636.99
+BTC,Delta 0.12 (Far OTM) - Maker (0.00%),78.3,60951.1,23884.88,2.552,37066.22,1933.93
+BTC,Delta 0.22 (Optimal) - Taker (0.03%),73.7,92879.05,65859.96,1.41,27019.09,7165.53
+BTC,Delta 0.22 (Optimal) - Maker (0.00%),74.6,106558.93,56885.31,1.873,49673.62,3356.11
+ETH,Delta 0.12 (Far OTM) - Taker (0.03%),64.0,12918.85,13051.3,0.99,-132.46,4167.51
+ETH,Delta 0.12 (Far OTM) - Maker (0.00%),69.4,16680.22,9558.46,1.745,7121.76,1117.44
+ETH,Delta 0.22 (Optimal) - Taker (0.03%),65.7,31966.54,31271.14,1.022,695.4,6258.59
+ETH,Delta 0.22 (Optimal) - Maker (0.00%),66.3,35681.83,27467.02,1.299,8214.81,4107.11

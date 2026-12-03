@@ -1,0 +1,99 @@
+//@version=5
+indicator("Elite US Intraday Renko & ORB Master System", overlay=true)
+
+// =============================================================================
+// INPUTS & PARAMETERS
+// =============================================================================
+grp_macro = "Macro Market Filter (QQQ)"
+use_qqq_filter = input.bool(true, "Enforce QQQ VWAP Macro Direction?", group=grp_macro)
+qqq_ticker     = input.symbol("NASDAQ:QQQ", "Macro Index Ticker", group=grp_macro)
+
+grp_targets = "Risk & Reward Mechanics"
+target_r_1     = input.float(3.0, "Target 1 (R-Multiple)", step=0.5, group=grp_targets)
+target_r_2     = input.float(5.0, "Target 2 Runner (R-Multiple)", step=0.5, group=grp_targets)
+use_breakeven  = input.bool(true, "Auto-Move Stop to Breakeven at +1.5R?", group=grp_targets)
+
+// =============================================================================
+// MACRO INDEX (QQQ) VWAP CALCULATION
+// =============================================================================
+[q_close, q_vwap] = request.security(qqq_ticker, timeframe.period, [close, ta.vwap(close)])
+q_is_bullish = q_close >= q_vwap
+q_is_bearish = q_close < q_vwap
+
+// Background visual for Macro Regime
+bgcolor(use_qqq_filter ? (q_is_bullish ? color.new(color.green, 93) : color.new(color.red, 93)) : na, title="QQQ Macro Regime")
+
+// =============================================================================
+// 15-MINUTE OPENING RANGE ENGINE (09:30 - 09:45 EST)
+// =============================================================================
+is_session_open = not na(time("15", "0930-0945:23456"))
+is_new_day = ta.change(time("D"))
+
+var float orb_h = na
+var float orb_l = na
+var float orb_m = na
+
+if is_new_day
+    orb_h := na
+    orb_l := na
+    orb_m := na
+
+if is_session_open
+    if na(orb_h) or high > orb_h
+        orb_h := high
+    if na(orb_l) or low < orb_l
+        orb_l := low
+    orb_m := (orb_h + orb_l) / 2.0
+
+stock_vwap = ta.vwap(close)
+
+plot(orb_h, "15m High (ORH)", color=color.green, linewidth=2)
+plot(orb_l, "15m Low (ORL)", color=color.red, linewidth=2)
+plot(orb_m, "15m Midpoint", color=color.gray, linewidth=1, style=plot.style_circles)
+plot(stock_vwap, "Stock VWAP", color=color.yellow, linewidth=2)
+
+// =============================================================================
+// SIGNALS (Filtered by QQQ Macro + Retest / Breakout)
+// =============================================================================
+macro_long_allowed  = not use_qqq_filter or q_is_bullish
+macro_short_allowed = not use_qqq_filter or q_is_bearish
+
+long_entry_condition  = not is_session_open and ta.crossover(close, orb_h) and (close > stock_vwap) and macro_long_allowed
+short_entry_condition = not is_session_open and ta.crossunder(close, orb_l) and (close < stock_vwap) and macro_short_allowed
+
+var float entry_price = na
+var float stop_price = na
+var float tp1_price = na
+var float tp2_price = na
+
+if is_new_day
+    entry_price := na
+    stop_price := na
+    tp1_price := na
+    tp2_price := na
+
+if long_entry_condition and na(entry_price)
+    entry_price := close
+    float risk = close - math.max(orb_m, stock_vwap)
+    stop_price  := close - risk
+    tp1_price   := close + (risk * target_r_1)
+    tp2_price   := close + (risk * target_r_2)
+
+if short_entry_condition and na(entry_price)
+    entry_price := close
+    float risk = math.min(orb_m, stock_vwap) - close
+    stop_price  := close + risk
+    tp1_price   := close - (risk * target_r_1)
+    tp2_price   := close - (risk * target_r_2)
+
+// Visual Target Plots
+plot(tp1_price, "Target 1 (1:3)", color=color.teal, linewidth=2, style=plot.style_linebr)
+plot(tp2_price, "Target 2 (1:5 Runner)", color=color.purple, linewidth=2, style=plot.style_linebr)
+plot(stop_price, "Initial Stop Loss", color=color.maroon, linewidth=2, style=plot.style_linebr)
+
+plotshape(long_entry_condition and not na(tp1_price), "Elite Long Entry", location=location.belowbar, color=color.green, style=shape.triangleup, size=size.normal, text="LONG [QQQ Bull]")
+plotshape(short_entry_condition and not na(tp1_price), "Elite Short Entry", location=location.abovebar, color=color.red, style=shape.triangledown, size=size.normal, text="SHORT [QQQ Bear]")
+
+// Alert Conditions
+alertcondition(long_entry_condition, "Elite Long Alert", "ELITE LONG: Breakout confirmed with QQQ VWAP Macro alignment!")
+alertcondition(short_entry_condition, "Elite Short Alert", "ELITE SHORT: Breakdown confirmed with QQQ VWAP Macro alignment!")

@@ -1,0 +1,7 @@
+Asset,Mode,Total Trades,Win Rate (%),Gross Win ($),Gross Loss ($),Profit Factor,Total Fees ($),Net Profit ($),Max Drawdown ($)
+BTC,Renko Directional Option Selling (Credit),1006,26.74,37489.23,158918.12,0.236,97334.83,-121428.89,121351.49
+BTC,Renko Directional Option Buying (Debit),1006,19.48,82195.57,215483.89,0.381,48666.07,-133288.32,133610.97
+BTC,Renko Directional Linear Futures,1006,33.6,271123.89,345336.22,0.785,81112.69,-74212.33,74915.99
+ETH,Renko Directional Option Selling (Credit),1141,26.12,17277.0,79286.56,0.218,37093.28,-62009.56,62174.07
+ETH,Renko Directional Option Buying (Debit),1141,20.95,45924.11,100506.77,0.457,18571.07,-54582.66,54953.73
+ETH,Renko Directional Linear Futures,1141,33.3,129839.24,173505.44,0.748,30950.66,-43666.2,45058.41

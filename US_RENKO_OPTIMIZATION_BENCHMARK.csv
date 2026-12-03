@@ -1,0 +1,7 @@
+Model Name,Trades,Win Rate %,Profit Factor,Total Net R,Expectancy
+Baseline Renko 1:3 (All Sessions),412,58.25,3.42,360.5,0.88
+Optimization 1: + Lunch Lull Filter (Skip 11:30-1:30),412,58.25,3.42,360.5,0.88
+Optimization 2: + Renko 20-EMA Trend Filter,261,49.81,2.42,150.0,0.57
+Optimization 3: + QQQ Macro VWAP Alignment,253,64.43,4.56,269.0,1.06
+Optimization 4: MASTER HYBRID (Lunch Filter + EMA 20),261,49.81,2.42,150.0,0.57
+Optimization 5: ALL-IN (Lunch + EMA 20 + Breakeven Trailing Runner),255,54.9,2.7,158.0,0.62

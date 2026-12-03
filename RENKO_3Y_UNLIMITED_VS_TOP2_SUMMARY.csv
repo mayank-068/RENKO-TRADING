@@ -1,0 +1,3 @@
+Model,Total Trades,Active Days,Avg Trades/Day,Win Rate (%),Profit Factor,Gross PnL (Rs),Friction Drag (Rs),Net PnL (Rs),Net Return on Cap (%),CAGR (3Y %),Avg Net / Trade (Rs),Max Drawdown (Rs),Max Drawdown (%),Annual Sharpe
+1. Unlimited Trades (All Qualifying Stocks),4979,648,7.7,46.21,0.84,-632268.64,3793414.27,-4425682.91,-442.57,-100.0,-888.87,4419173.92,441.92,-1.27
+2. Limited Top 2 Trades (Volume-Filtered Daily),1218,648,1.9,45.73,0.75,-796116.69,918137.13,-1714253.82,-171.43,-100.0,-1407.43,1740789.24,174.08,-1.91

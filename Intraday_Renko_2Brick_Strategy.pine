@@ -1,0 +1,150 @@
+//@version=6
+strategy("Institutional Intraday Renko 2-Brick System [Quant]", overlay=true, initial_capital=100000, default_qty_type=strategy.cash, default_qty_value=100000, commission_type=strategy.commission.percent, commission_value=0.05)
+
+// =============================================================================
+// INPUT PARAMETERS
+// =============================================================================
+grp_renko = "Renko Construction Settings"
+brick_pct = input.float(0.75, "Renko Brick Size (% of Spot)", minval=0.1, maxval=5.0, step=0.05, group=grp_renko) / 100.0
+use_atr_brick = input.bool(false, "Use Daily ATR for Dynamic Brick Size", group=grp_renko)
+atr_period = input.int(14, "Daily ATR Period", minval=1, group=grp_renko)
+
+grp_risk = "Risk & Reward Parameters"
+rr_ratio = input.float(2.0, "Risk / Reward Ratio (R)", minval=1.0, maxval=5.0, step=0.25, group=grp_risk)
+stop_bricks = input.float(1.0, "Stop Loss (In Bricks)", minval=0.5, maxval=3.0, step=0.5, group=grp_risk)
+
+grp_filter = "Regime & Session Filters"
+use_ema_filter = input.bool(false, "Enable 200 EMA Trend Filter", group=grp_filter)
+ema_len = input.int(200, "EMA Period", minval=10, group=grp_filter)
+use_session = input.bool(false, "Enable Session Filter (07:00 - 20:00 UTC)", group=grp_filter)
+
+grp_ui = "Visual Dashboard & Plots"
+show_lines = input.bool(true, "Show TP & SL Price Levels", group=grp_ui)
+show_hud = input.bool(true, "Display Institutional HUD", group=grp_ui)
+
+// =============================================================================
+// BRICK SIZE & RENKO CALCULATION (NON-REPAINTING)
+// =============================================================================
+daily_atr = request.security(syminfo.tickerid, "D", ta.atr(atr_period)[1], lookahead=barmerge.lookahead_off)
+
+var float box_price = na
+var int renko_dir = 1 // 1: Bullish, -1: Bearish
+var float prev_box = na
+
+if barstate.isfirst
+    box_price := close
+    prev_box := close
+
+float current_brick_size = use_atr_brick ? (daily_atr * 0.25) : (box_price * brick_pct)
+
+bool is_reversal_up = false
+bool is_reversal_down = false
+
+if renko_dir == 1
+    // In Uptrend: Continuation requires 1 brick up
+    if close >= box_price + current_brick_size
+        int num_bricks = int(math.floor((close - box_price) / current_brick_size))
+        prev_box := box_price
+        box_price := box_price + (num_bricks * current_brick_size)
+    // Reversal requires 2 bricks down from highest box
+    else if close <= box_price - (2.0 * current_brick_size)
+        prev_box := box_price
+        box_price := box_price - (2.0 * current_brick_size)
+        renko_dir := -1
+        is_reversal_down := true
+else
+    // In Downtrend: Continuation requires 1 brick down
+    if close <= box_price - current_brick_size
+        int num_bricks = int(math.floor((box_price - close) / current_brick_size))
+        prev_box := box_price
+        box_price := box_price - (num_bricks * current_brick_size)
+    // Reversal requires 2 bricks up from lowest box
+    else if close >= box_price + (2.0 * current_brick_size)
+        prev_box := box_price
+        box_price := box_price + (2.0 * current_brick_size)
+        renko_dir := 1
+        is_reversal_up := true
+
+// =============================================================================
+// FILTERS
+// =============================================================================
+ema_val = ta.ema(close, ema_len)
+bool ema_long_ok = not use_ema_filter or (close > ema_val)
+bool ema_short_ok = not use_ema_filter or (close < ema_val)
+
+int current_hour = hour(time, "UTC")
+bool session_ok = not use_session or (current_hour >= 7 and current_hour <= 20)
+
+// =============================================================================
+// STRATEGY EXECUTION (1:2 ASYMMETRIC RR)
+// =============================================================================
+var float entry_price = na
+var float stop_loss = na
+var float take_profit = na
+
+bool in_market = strategy.position_size != 0
+
+// Long Entry
+if not in_market and is_reversal_up and ema_long_ok and session_ok
+    entry_price := close
+    stop_loss := entry_price - (stop_bricks * current_brick_size)
+    take_profit := entry_price + (rr_ratio * current_brick_size)
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", stop=stop_loss, limit=take_profit)
+
+// Short Entry
+if not in_market and is_reversal_down and ema_short_ok and session_ok
+    entry_price := close
+    stop_loss := entry_price + (stop_bricks * current_brick_size)
+    take_profit := entry_price - (rr_ratio * current_brick_size)
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", stop=stop_loss, limit=take_profit)
+
+// =============================================================================
+// VISUAL PLOTS
+// =============================================================================
+plot(box_price, "Renko Virtual Box Price", color=renko_dir == 1 ? color.green : color.red, linewidth=2, style=plot.style_stepline)
+plot(use_ema_filter ? ema_val : na, "200 EMA Filter", color=color.orange, linewidth=1)
+
+plot(show_lines and in_market ? take_profit : na, "Take Profit (+2R)", color=color.green, style=plot.style_linebr, linewidth=2)
+plot(show_lines and in_market ? stop_loss : na, "Stop Loss (-1R)", color=color.red, style=plot.style_linebr, linewidth=2)
+
+// Shapes on Reversal signals
+plotshape(is_reversal_up, "2-Brick Bullish Reversal", shape.triangleup, location.belowbar, color.green, size=size.small)
+plotshape(is_reversal_down, "2-Brick Bearish Reversal", shape.triangledown, location.abovebar, color.red, size=size.small)
+
+// =============================================================================
+// INSTITUTIONAL HUD TABLE
+// =============================================================================
+var table hud = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20), border_color=color.gray, border_width=1)
+
+if show_hud and barstate.islast
+    table.cell(hud, 0, 0, "Renko Trend Status", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 0, renko_dir == 1 ? "BULLISH (UP)" : "BEARISH (DOWN)", bgcolor=renko_dir == 1 ? color.green : color.red, text_color=color.white, text_size=size.small)
+    
+    table.cell(hud, 0, 1, "Brick Size ($)", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 1, "$" + str.tostring(current_brick_size, "#,###.##"), bgcolor=color.black, text_color=color.yellow, text_size=size.small)
+    
+    table.cell(hud, 0, 2, "Active Position", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    string pos_str = strategy.position_size > 0 ? "LONG (" + str.tostring(strategy.position_size) + ")" : (strategy.position_size < 0 ? "SHORT (" + str.tostring(strategy.position_size) + ")" : "FLAT (CASH)")
+    color pos_col = strategy.position_size > 0 ? color.teal : (strategy.position_size < 0 ? color.maroon : color.gray)
+    table.cell(hud, 1, 2, pos_str, bgcolor=pos_col, text_color=color.white, text_size=size.small)
+    
+    table.cell(hud, 0, 3, "Stop Loss (-1 Brick)", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 3, in_market ? "$" + str.tostring(stop_loss, "#,###.##") : "--", bgcolor=color.black, text_color=color.red, text_size=size.small)
+    
+    table.cell(hud, 0, 4, "Profit Target (+2 Bricks)", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 4, in_market ? "$" + str.tostring(take_profit, "#,###.##") : "--", bgcolor=color.black, text_color=color.green, text_size=size.small)
+    
+    table.cell(hud, 0, 5, "Total Trades Backtested", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 5, str.tostring(strategy.closedtrades), bgcolor=color.black, text_color=color.white, text_size=size.small)
+    
+    table.cell(hud, 0, 6, "Win Rate (%)", bgcolor=color.black, text_color=color.white, text_size=size.small)
+    float win_rate_live = strategy.closedtrades > 0 ? (strategy.wintrades / strategy.closedtrades * 100.0) : 0.0
+    table.cell(hud, 1, 6, str.tostring(win_rate_live, "#.#") + "%", bgcolor=color.black, text_color=win_rate_live >= 40.0 ? color.green : color.red, text_size=size.small)
+
+// =============================================================================
+// REAL-TIME WEBHOOK ALERTS
+// =============================================================================
+alertcondition(is_reversal_up and ema_long_ok and session_ok, title="2-Brick Long Entry Alert", message='{"action": "BUY_LONG", "symbol": "{{ticker}}", "price": {{close}}, "stop_loss": {{plot("Stop Loss (-1R)")}}, "take_profit": {{plot("Take Profit (+2R)")}}}')
+alertcondition(is_reversal_down and ema_short_ok and session_ok, title="2-Brick Short Entry Alert", message='{"action": "SELL_SHORT", "symbol": "{{ticker}}", "price": {{close}}, "stop_loss": {{plot("Stop Loss (-1R)")}}, "take_profit": {{plot("Take Profit (+2R)")}}}')

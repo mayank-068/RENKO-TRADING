@@ -1,0 +1,585 @@
+//@version=6
+strategy("RENKO: Equal-Authority EMA + Supertrend / 3-Model Entries (Audited)", overlay=true, pyramiding=1, process_orders_on_close=true, calc_on_every_tick=false)
+
+//====================================================
+// SUPERTREND SETTINGS (Audited to Length = 1, Factor = 1.5)
+//====================================================
+groupSupertrend = "Supertrend Settings"
+atrPeriod = input.int(1, "ATR Length", minval=1, group=groupSupertrend)
+supertrendPreset = input.string("1.5", "Supertrend Multiplier", options=["1.1", "1.5", "2.1", "3.1"], group=groupSupertrend)
+supertrendFlipBricks = input.int(1, "Supertrend Flip Confirmation Bricks", minval=1, maxval=20, group=groupSupertrend, tooltip="Number of consecutive confirmed opposite Renko bricks required before a direction change. EMA Cloud and raw Renko Supertrend must agree. Default = 1.")
+invalidationDistanceBricks = input.float(1.0, "Invalidation Distance (Renko Bricks)", minval=0.25, maxval=20.0, step=0.25, group=groupSupertrend, tooltip="Distance beyond the held Supertrend line required for reversal confirmation. Independent of the brick-count confirmation setting.")
+
+float factor =
+     supertrendPreset == "1.1" ? 1.1 :
+     supertrendPreset == "1.5" ? 1.5 :
+     supertrendPreset == "2.1" ? 2.1 : 3.1
+
+//====================================================
+// RENKO SIGNAL ENGINE
+//====================================================
+groupRenko = "Renko Signal Engine"
+renkoType = input.string("Auto", "Renko Brick Mode", options=["Traditional", "ATR", "Auto"], group=groupRenko, tooltip="Traditional = manually fixed brick. ATR = TradingView native ATR Renko. Auto = calculated fixed-size brick using Square Root, Custom Power, or Dynamic % ATR sizing.")
+renkoBrickSize = input.float(10.0, "Traditional Brick Size", minval=0.0000001, step=0.01, group=groupRenko)
+renkoATRLength = input.int(14, "Native ATR Renko Length", minval=1, group=groupRenko)
+renkoSource = input.string("Close", "Renko Source", options=["Close", "OHLC"], group=groupRenko)
+renkoTimeframe = input.timeframe("1", "Renko Source Timeframe", group=groupRenko, tooltip="Timeframe used to construct the TradingView native Renko ticker and calculate Renko Supertrend. Keep the chart on standard 1-minute candles for existing execution logic.")
+
+groupEntryModels = "3-Model Entry System"
+swingPivotStrength = input.int(2, "Renko Swing Pivot Strength", minval=1, maxval=20, group=groupEntryModels, tooltip="A swing high/low is confirmed only after this many Renko bricks on both sides. Model 3 enters on a confirmed Renko close beyond the latest confirmed swing high/low.")
+
+//====================================================
+// INTEGRATED ATR -> AUTO BRICK SIZE CALCULATOR
+//====================================================
+groupAutoBrick = "Auto Brick Size Calculator"
+autoATRSource = input.string("Automatic", "ATR Source", options=["Automatic", "Manual"], group=groupAutoBrick)
+autoATRLength = input.int(14, "ATR Length", minval=1, group=groupAutoBrick)
+autoATRTimeframe = input.timeframe("1D", "ATR Timeframe", group=groupAutoBrick)
+autoManualATR = input.float(200.0, "Manual ATR Value", minval=0.000001, step=0.1, group=groupAutoBrick)
+autoATRMultiplier = input.float(1.0, "ATR Multiplier", minval=0.01, step=0.1, group=groupAutoBrick)
+autoConversionMethod = input.string("Dynamic %", "Conversion Method", options=["Square Root", "Custom Power", "Dynamic %"], group=groupAutoBrick, tooltip="Square Root preserves original calculation. Dynamic % normalizes ATR across price levels (Recommended: 0.30% for ETH/BTC, 0.10% for Nifty).")
+autoCustomPower = input.float(0.50, "Custom Power Exponent", minval=0.10, maxval=1.50, step=0.01, group=groupAutoBrick)
+autoCalibrationFactor = input.float(0.623, "Calibration Multiplier", minval=0.10, maxval=2.00, step=0.001, group=groupAutoBrick)
+autoDynamicPercentMultiplier = input.float(1.0, "Dynamic % Multiplier", minval=0.10, maxval=3.00, step=0.05, group=groupAutoBrick)
+autoDailyTradingMinutes = input.float(1440.0, "Daily Trading Minutes", minval=1.0, step=1.0, group=groupAutoBrick, tooltip="Crypto = 1440. Indian Equities/Futures = 375.")
+autoTargetMinutes = input.float(1.0, "Target Brick Timeframe (minutes)", minval=0.001, step=1.0, group=groupAutoBrick)
+showAutoBrickTable = input.bool(true, "Show Auto Brick Calculation Table", group=groupAutoBrick)
+
+[autoATRFromSource, autoCloseFromSource] = request.security(
+     syminfo.tickerid,
+     autoATRTimeframe,
+     [ta.atr(autoATRLength), close],
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_off)
+
+autoATRValue = autoATRSource == "Manual" ? autoManualATR : autoATRFromSource
+autoATRReferenceClose = autoATRSource == "Manual" ? close : autoCloseFromSource
+autoAdjustedATR = autoATRValue * autoATRMultiplier
+autoTimeRatio = autoDailyTradingMinutes / autoTargetMinutes
+autoPowerUsed = autoConversionMethod == "Square Root" ? 0.50 : autoCustomPower
+
+autoATRTimeScaledBrick = autoAdjustedATR / math.pow(autoTimeRatio, autoPowerUsed)
+autoCustomPowerBrick = autoATRTimeScaledBrick * autoCalibrationFactor
+autoReferencePriceSafe = math.max(nz(autoATRReferenceClose, close), syminfo.mintick)
+autoDynamicATRPercent = (autoAdjustedATR / autoReferencePriceSafe) * 100.0
+autoDynamicPercentScaled = autoDynamicATRPercent / math.pow(autoTimeRatio, autoPowerUsed) * autoCalibrationFactor * autoDynamicPercentMultiplier
+autoDynamicPercentBrick = close * autoDynamicPercentScaled / 100.0
+autoCalculatedBrickRaw = autoConversionMethod == "Square Root" ? autoATRTimeScaledBrick : autoConversionMethod == "Custom Power" ? autoCustomPowerBrick : autoDynamicPercentBrick
+autoCalculatedBrick = math.max(syminfo.mintick, autoCalculatedBrickRaw)
+
+var float autoLockedBrick = na
+if na(autoLockedBrick) and not na(autoCalculatedBrick)
+    autoLockedBrick := autoCalculatedBrick
+autoEffectiveBrick = na(autoLockedBrick) ? autoCalculatedBrick : autoLockedBrick
+
+//====================================================
+// OPTION SETTINGS & ENHANCED STRIKE SELECTOR (ATM / ITM / OTM)
+//====================================================
+groupBacktest = "Backtest"
+enableOptionBacktest = input.bool(true, "Option Signal Backtest ON/OFF", group=groupBacktest)
+
+groupInstrument = "Instrument Settings"
+enableOptions = input.bool(true, "Options ON/OFF", group=groupInstrument)
+bool isOptions = enableOptions
+bool isFutures = not enableOptions
+
+groupOption = "Option Settings"
+optionType = input.string("AUTO", "Option Type", options=["AUTO", "CE", "PE"], group=groupOption)
+optionMode = input.string("Buying", "Option Mode", options=["Selling", "Buying"], group=groupOption)
+
+bool autoSelling = isOptions and optionType == "AUTO" and optionMode == "Selling"
+bool ceSelling   = isOptions and (optionType == "CE" or autoSelling) and optionMode == "Selling"
+bool peSelling   = isOptions and (optionType == "PE" or autoSelling) and optionMode == "Selling"
+bool autoBuying  = isOptions and optionType == "AUTO" and optionMode == "Buying"
+bool ceBuying    = isOptions and (optionType == "CE" or autoBuying) and optionMode == "Buying"
+bool peBuying    = isOptions and (optionType == "PE" or autoBuying) and optionMode == "Buying"
+
+groupOptionManager = "Option Manager & Strike Selection"
+underlyingScript = input.string("ETH", "Underlying Script", group=groupOptionManager)
+manualExpiry = input.string("010125", "Manual Expiry (DDMMYY)", group=groupOptionManager)
+minimumDTE = input.int(0, "Minimum DTE for New Entries (0 = OFF)", minval=0, maxval=365, group=groupOptionManager)
+strikeStep = input.float(50.0, "Strike Step ($ / pts)", minval=0.00000001, step=0.5, group=groupOptionManager, tooltip="ETH = 25 or 50. BTC = 500 or 1000. Bank Nifty = 100. Nifty = 50.")
+
+// ENHANCED STRIKE SELECTION: Supports ATM, ITM, and OTM cleanly
+strikeMoneyness = input.string("ATM", "Strike Moneyness", options=["ATM", "ITM", "OTM"], group=groupOptionManager, tooltip="ATM = nearest strike. ITM = In-The-Money (higher delta/lower theta). OTM = Out-of-The-Money (higher contract quantity, explosive gamma).")
+strikeDistance = input.int(0, "Strike Distance from ATM", minval=0, maxval=20, group=groupOptionManager, tooltip="0 = Exact ATM. 1 = 1 Strike away (e.g. 50 pts on ETH). 2 = 2 Strikes away.")
+
+groupExecution = "Execution Quantity & Equal-Risk Sizing"
+useEqualDollarRisk = input.bool(true, "Enable Equal Dollar Risk Sizing", group=groupExecution, tooltip="When enabled, option contract quantity scales dynamically so maximum loss is fixed at fixedDollarRisk regardless of strike price.")
+fixedDollarRisk = input.float(500.0, "Fixed Dollar Risk per Trade ($)", minval=1.0, step=50.0, group=groupExecution)
+fixedOptionQuantity = input.float(1.0, "Fallback Option Quantity", minval=0.01, step=0.01, group=groupExecution)
+
+groupOrders = "Order Type Selection"
+enableBuy = input.bool(true, "Enable BUY", group=groupOrders)
+enableSell = input.bool(true, "Enable SELL", group=groupOrders)
+enableCover = input.bool(true, "Enable COVER", group=groupOrders)
+enableShort = input.bool(true, "Enable SHORT", group=groupOrders)
+
+groupStrategy = "Strategy Tester"
+strategyQuantity = input.float(1.0, "Strategy Quantity", minval=0.01, step=0.01, group=groupStrategy)
+
+//====================================================
+// SINGLE EMA CLOUD
+//====================================================
+groupEmaCloud = "EMA / KAMA Cloud"
+showEmaCloud = input.bool(true, "Show MA Cloud", group=groupEmaCloud)
+maCloudType = input.string("EMA", "Cloud Type", options=["EMA", "KAMA"], group=groupEmaCloud)
+emaFastLength = input.int(13, "Fast MA Length", minval=1, group=groupEmaCloud)
+emaSlowLength = input.int(100, "Slow MA Length", minval=1, group=groupEmaCloud)
+emaCloudTimeframe = input.timeframe("", "MA Timeframe (blank = chart)", group=groupEmaCloud)
+useEmaCloudWidthFilter = input.bool(true, "Enable MA Cloud Width Filter", group=groupEmaCloud)
+emaCloudMinWidthBricks = input.float(0.5, "Minimum MA Cloud Width (Renko Bricks)", minval=0.0, step=0.25, group=groupEmaCloud)
+emaSpecialReversalMode = input.string("Disabled", "Special EMA Reversal After Pullback", options=["Disabled", "Enabled"], group=groupEmaCloud)
+
+groupOptimization = "Entry Quality / Baseline Comparison"
+optimizationMode = input.string("Improved", "Test Mode", options=["Baseline", "Improved"], group=groupOptimization)
+useRangeFilter = input.bool(true, "Filter Compressed Sideways Markets (Anti-Chop)", group=groupOptimization)
+rangeLookbackBricks = input.int(10, "MA Slope Lookback (Chart Bars)", minval=2, maxval=100, group=groupOptimization)
+rangeMaxCloudWidthBricks = input.float(0.75, "Range: Maximum Cloud Width (Bricks)", minval=0.0, step=0.05, group=groupOptimization, tooltip="Increase to 0.75-1.0 to block trades when EMAs are compressed horizontally.")
+rangeMaxFastSlopeBricks = input.float(0.60, "Range: Maximum Fast-MA Slope (Bricks)", minval=0.0, step=0.05, group=groupOptimization, tooltip="Increase to 0.60 to reject entries when trend momentum is flat.")
+useADXFilter = input.bool(true, "Enable ADX Trend Strength Filter", group=groupOptimization)
+adxThreshold = input.float(18.0, "Minimum ADX for Trading", minval=10.0, maxval=40.0, step=1.0, group=groupOptimization)
+
+groupM2Select = "Model 1 / M2 EMA Target Selection"
+emaPullbackTarget = input.string("Dynamic Momentum", "EMA Pullback Target", options=["Dynamic Momentum", "Fast MA Only", "Slow MA Only", "Cloud Zone (Any)"], group=groupM2Select, tooltip="Dynamic Momentum: uses Fast MA in strong trends and Slow MA in steady trends.")
+usePullbackQuality = input.bool(true, "Require Stronger Pullback Rejection", group=groupOptimization)
+pullbackCloseLocation = input.float(0.55, "Pullback Close Location Threshold", minval=0.50, maxval=0.95, step=0.05, group=groupOptimization)
+useBreakoutQuality = input.bool(true, "Require Breakout Buffer + Body Strength", group=groupOptimization)
+breakoutBufferBricks = input.float(0.10, "Breakout Buffer (Bricks)", minval=0.0, step=0.05, group=groupOptimization)
+minimumBreakoutBodyRatio = input.float(0.45, "Minimum Breakout Body / Range", minval=0.10, maxval=1.0, step=0.05, group=groupOptimization)
+entryCooldownBricks = input.int(1, "Cooldown After Entry (Renko Bricks)", minval=0, maxval=20, group=groupOptimization)
+
+groupExitQuality = "Optional Exit Refinement"
+useCloudProtectiveExit = input.bool(false, "Enable 2-Candle EMA Cloud Protective Exit", group=groupExitQuality)
+
+groupOptionalExits = "Optional Renko Targets and Trailing"
+enableRenkoTargetExit = input.bool(false, "Enable Fixed Renko Brick Target (TP)", group=groupOptionalExits, tooltip="If false, the strategy rides the full trend with Supertrend Plus.")
+renkoTargetBricks = input.float(4.0, "Target Distance (Renko Bricks)", minval=1.0, step=0.5, group=groupOptionalExits)
+enableRenkoTrailingSL = input.bool(false, "Enable Renko Trailing Stop", group=groupOptionalExits, tooltip="If false, exits occur on confirmed Supertrend Plus reversal/invalidation.")
+renkoTrailDistanceBricks = input.float(3.0, "Trailing Distance (Renko Bricks)", minval=1.0, step=0.5, group=groupOptionalExits)
+
+f_kama(float src, int length) =>
+    float direction = math.abs(src - src[length])
+    float volatility = math.sum(math.abs(src - src[1]), length)
+    float efficiencyRatio = volatility > 0.0 ? direction / volatility : 0.0
+    float fastSC = 2.0 / (2.0 + 1.0)
+    float slowSC = 2.0 / (30.0 + 1.0)
+    float smoothingConstant = math.pow(efficiencyRatio * (fastSC - slowSC) + slowSC, 2.0)
+    var float kamaValue = na
+    kamaValue := na(kamaValue[1]) ? src : kamaValue[1] + smoothingConstant * (src - kamaValue[1])
+    kamaValue
+
+string maCloudTf = emaCloudTimeframe == "" ? timeframe.period : emaCloudTimeframe
+[selectedFastMA, selectedSlowMA] = request.security(
+     syminfo.tickerid,
+     maCloudTf,
+     [maCloudType == "EMA" ? ta.ema(close, emaFastLength) : f_kama(close, emaFastLength),
+      maCloudType == "EMA" ? ta.ema(close, emaSlowLength) : f_kama(close, emaSlowLength)],
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_off)
+
+float emaFast = selectedFastMA
+float emaSlow = selectedSlowMA
+bool emaCloudBullish = emaFast > emaSlow
+bool emaCloudBearish = emaFast < emaSlow
+
+emaFastPlot = plot(showEmaCloud ? emaFast : na, "Cloud Fast MA", color=color.new(color.green, 0), linewidth=1, force_overlay=true)
+emaSlowPlot = plot(showEmaCloud ? emaSlow : na, "Cloud Slow MA", color=color.new(color.red, 0), linewidth=1, force_overlay=true)
+fill(emaFastPlot, emaSlowPlot, color=showEmaCloud ? (emaFast >= emaSlow ? color.new(color.green, 85) : color.new(color.red, 85)) : na, title="EMA / KAMA Cloud Fill")
+
+//====================================================
+// RENKO SIGNAL ENGINE
+//====================================================
+string renkoStyle = renkoType == "ATR" ? "ATR" : "Traditional"
+float effectiveTraditionalBrickSize = renkoType == "Auto" ? autoEffectiveBrick : renkoBrickSize
+float renkoParameter = renkoStyle == "ATR" ? renkoATRLength : effectiveTraditionalBrickSize
+
+string renkoTicker = ticker.renko(
+     syminfo.tickerid,
+     renkoStyle,
+     renkoParameter,
+     false,
+     renkoSource)
+
+var table autoBrickTable = table.new(position.top_right, 2, 9, border_width=1)
+if barstate.islast and showAutoBrickTable
+    table.cell(autoBrickTable, 0, 0, "RENKO BRICK CALCULATOR", bgcolor=color.blue, text_color=color.white)
+    table.cell(autoBrickTable, 1, 0, "VALUE", bgcolor=color.blue, text_color=color.white)
+    table.cell(autoBrickTable, 0, 1, "Mode")
+    table.cell(autoBrickTable, 1, 1, renkoType)
+    table.cell(autoBrickTable, 0, 2, "ATR Used")
+    table.cell(autoBrickTable, 1, 2, str.tostring(autoATRValue, format.mintick))
+    table.cell(autoBrickTable, 0, 3, "Calculated Brick")
+    table.cell(autoBrickTable, 1, 3, str.tostring(autoEffectiveBrick, format.mintick), bgcolor=renkoType == "Auto" ? color.green : color.gray, text_color=color.white)
+    table.cell(autoBrickTable, 0, 4, "Brick Size Used")
+    string brickSizeUsedText = renkoType == "Auto" ? str.tostring(autoEffectiveBrick, format.mintick) : renkoType == "Traditional" ? str.tostring(renkoBrickSize, format.mintick) : "Native ATR"
+    table.cell(autoBrickTable, 1, 4, brickSizeUsedText, bgcolor=color.green, text_color=color.white)
+    table.cell(autoBrickTable, 0, 5, "Power Exponent")
+    table.cell(autoBrickTable, 1, 5, str.tostring(autoPowerUsed, "#.##"))
+    table.cell(autoBrickTable, 0, 6, "Dynamic ATR %")
+    table.cell(autoBrickTable, 1, 7, str.tostring(autoDynamicATRPercent, "#.####") + "%")
+else if barstate.islast and not showAutoBrickTable
+    table.clear(autoBrickTable, 0, 0, 1, 8)
+
+[renkoOpen, renkoHigh, renkoLow, renkoClose, renkoTime, renkoPivotHigh, renkoPivotLow] =
+     request.security(
+         renkoTicker,
+         renkoTimeframe,
+         [open, high, low, close, time,
+          ta.pivothigh(high, swingPivotStrength, swingPivotStrength),
+          ta.pivotlow(low, swingPivotStrength, swingPivotStrength)],
+         gaps=barmerge.gaps_off,
+         lookahead=barmerge.lookahead_off)
+
+[renkoSupertrend, renkoDirection] =
+     request.security(
+         renkoTicker,
+         renkoTimeframe,
+         ta.supertrend(factor, atrPeriod),
+         gaps=barmerge.gaps_off,
+         lookahead=barmerge.lookahead_off)
+
+bool newRenkoBrick = not na(renkoTime) and (na(renkoTime[1]) or renkoTime != renkoTime[1])
+bool confirmedBrick = barstate.isconfirmed and newRenkoBrick
+
+//====================================================
+// CONFIRMED SUPERTREND FLIP ENGINE
+//====================================================
+var float confirmedSTDirection = na
+var float confirmedSTValue = na
+var float stFlipCandidateDirection = na
+var int stFlipCandidateCount = 0
+
+bool stInvalidationEvent = false
+bool stPlusBullishSwitchThisBrick = false
+bool stPlusBearishSwitchThisBrick = false
+float stInvalidationFromDirection = na
+
+int requiredFlipBrickCount = math.max(supertrendFlipBricks, 1)
+float activeRenkoBrickSize = renkoType == "ATR" ? math.abs(renkoClose - renkoOpen) : effectiveTraditionalBrickSize
+float safeRenkoBrickSize = math.max(nz(activeRenkoBrickSize, syminfo.mintick), syminfo.mintick)
+float emaCloudWidth = math.abs(emaFast - emaSlow)
+float emaCloudWidthInBricks = emaCloudWidth / safeRenkoBrickSize
+bool emaCloudWidthAllowsEntry = not useEmaCloudWidthFilter or emaCloudWidthInBricks >= emaCloudMinWidthBricks
+float invalidationOffset = safeRenkoBrickSize * invalidationDistanceBricks
+
+// ADX Calculation for Trend Strength
+[dmiPlus, dmiMinus, adxValue] = ta.dmi(14, 14)
+bool adxAllowsEntry = not (improvedMode and useADXFilter) or adxValue >= adxThreshold
+
+float fastMaSlopeInBricks = math.abs(emaFast - emaFast[rangeLookbackBricks]) / safeRenkoBrickSize
+bool compressedRangeMarket = emaCloudWidthInBricks <= rangeMaxCloudWidthBricks and fastMaSlopeInBricks <= rangeMaxFastSlopeBricks
+bool improvedMode = optimizationMode == "Improved"
+bool marketAllowsEntry = not (improvedMode and useRangeFilter and compressedRangeMarket) and adxAllowsEntry
+
+var int confirmedRenkoBrickCounter = 0
+var int lastEntryRenkoBrickCounter = na
+if confirmedBrick
+    confirmedRenkoBrickCounter += 1
+bool cooldownAllowsEntry = not improvedMode or entryCooldownBricks == 0 or na(lastEntryRenkoBrickCounter) or confirmedRenkoBrickCounter - lastEntryRenkoBrickCounter > entryCooldownBricks
+
+bool emaCloudWidthConfirmsST = not useEmaCloudWidthFilter or emaCloudWidthInBricks >= emaCloudMinWidthBricks
+bool emaConfirmsRawDirection = ((renkoDirection < 0 and emaCloudBullish) or (renkoDirection > 0 and emaCloudBearish)) and emaCloudWidthConfirmsST
+
+if confirmedBrick and not na(renkoDirection) and not na(renkoClose)
+    if na(confirmedSTDirection)
+        if emaConfirmsRawDirection
+            confirmedSTDirection := renkoDirection
+            confirmedSTValue := renkoSupertrend
+            stFlipCandidateDirection := na
+            stFlipCandidateCount := 0
+    else if renkoDirection == confirmedSTDirection
+        stFlipCandidateDirection := na
+        stFlipCandidateCount := 0
+        confirmedSTValue := renkoSupertrend
+    else
+        if stFlipCandidateDirection != renkoDirection
+            stFlipCandidateDirection := renkoDirection
+            stFlipCandidateCount := 1
+        else
+            stFlipCandidateCount += 1
+
+        float heldInvalidationLine = confirmedSTDirection < 0 ? confirmedSTValue - invalidationOffset : confirmedSTValue + invalidationOffset
+        bool bearishBreak = confirmedSTDirection < 0 and renkoClose < heldInvalidationLine
+        bool bullishBreak = confirmedSTDirection > 0 and renkoClose > heldInvalidationLine
+        bool confirmedBreak = bearishBreak or bullishBreak
+
+        if stFlipCandidateCount >= requiredFlipBrickCount and confirmedBreak and emaConfirmsRawDirection
+            stInvalidationEvent := true
+            stInvalidationFromDirection := confirmedSTDirection
+            confirmedSTDirection := renkoDirection
+            confirmedSTValue := renkoSupertrend
+            if renkoDirection < 0
+                stPlusBullishSwitchThisBrick := true
+            else
+                stPlusBearishSwitchThisBrick := true
+            stFlipCandidateDirection := na
+            stFlipCandidateCount := 0
+
+// Supertrend Plus Visualization
+groupDirectionalLine = "Supertrend Plus"
+showCombinedDirectionalLine = input.bool(true, "Show Supertrend Plus Line", group=groupDirectionalLine)
+combinedDirectionalLineWidth = input.int(3, "Supertrend Plus Line Width", minval=1, maxval=5, group=groupDirectionalLine)
+combinedBullColor = input.color(color.lime, "Bullish Supertrend Plus Color", group=groupDirectionalLine)
+combinedBearColor = input.color(color.fuchsia, "Bearish Supertrend Plus Color", group=groupDirectionalLine)
+
+groupEntryModelsVisual = "Entry Labels"
+enableEmaCloudPullback = input.bool(true, "Model 1: EMA Cloud Pullback", group=groupEntryModels)
+enableSupertrendRetest = input.bool(true, "Model 2: Supertrend Plus Retest", group=groupEntryModels)
+enableSwingBreakout = input.bool(true, "Model 3: Confirmed Swing Breakout", group=groupEntryModels)
+showModelEntryLabels = input.bool(true, "Show Model Entry Labels", group=groupEntryModels)
+
+bool combinedBullishCondition = not na(confirmedSTDirection) and confirmedSTDirection < 0
+bool combinedBearishCondition = not na(confirmedSTDirection) and confirmedSTDirection > 0
+float supertrendPlusValue = combinedBullishCondition or combinedBearishCondition ? confirmedSTValue : na
+float supertrendPlusDirection = combinedBullishCondition ? -1 : combinedBearishCondition ? 1 : na
+
+plot(showCombinedDirectionalLine ? supertrendPlusValue : na,
+     title="Supertrend Plus",
+     color=supertrendPlusDirection < 0 ? combinedBullColor : combinedBearColor,
+     linewidth=combinedDirectionalLineWidth,
+     style=plot.style_line,
+     force_overlay=true)
+
+//====================================================
+// MATHEMATICALLY ROBUST OPTION STRIKE & QUANTITY ENGINE
+//====================================================
+f_calculate_option_strike(_price, _type) =>
+    float atmStrike = math.round(_price / strikeStep) * strikeStep
+    float selectedStrike = atmStrike
+    int dist = strikeMoneyness == "ATM" ? 0 : math.max(1, strikeDistance)
+    if strikeMoneyness == "ATM" or dist == 0
+        selectedStrike := atmStrike
+    else if _type == "CE"
+        if strikeMoneyness == "OTM"
+            selectedStrike := atmStrike + (dist * strikeStep)
+        else // ITM
+            selectedStrike := atmStrike - (dist * strikeStep)
+    else // PE
+        if strikeMoneyness == "ITM"
+            selectedStrike := atmStrike + (dist * strikeStep)
+        else // OTM
+            selectedStrike := atmStrike - (dist * strikeStep)
+    selectedStrike
+
+f_calculate_option_quantity(_price, _strike, _type) =>
+    float qty = fixedOptionQuantity
+    if useEqualDollarRisk
+        // Estimate option premium based on strike distance and current price
+        float diff = math.abs(_price - _strike)
+        bool isITM = (_type == "CE" and _strike < _price) or (_type == "PE" and _strike > _price)
+        float estPremium = isITM ? (_price * 0.015) : (strikeMoneyness == "ATM" ? _price * 0.0075 : _price * 0.0040)
+        qty := math.max(0.1, math.round((fixedDollarRisk / math.max(estPremium, 1.0)) * 10.0) / 10.0)
+    qty
+
+f_option_symbol(_strike, _type, _expiry) =>
+    string optionPrefix = _type == "CE" ? "C" : "P"
+    string strikeText = str.tostring(_strike, "#")
+    optionPrefix + "-" + underlyingScript + "-" + strikeText + "-" + _expiry
+
+//====================================================
+// THREE-MODEL RENKO ENTRY LOGIC
+//====================================================
+float emaCloudTop = math.max(emaFast, emaSlow)
+float emaCloudBottom = math.min(emaFast, emaSlow)
+bool bullishRenkoBrick = renkoClose > renkoOpen
+bool bearishRenkoBrick = renkoClose < renkoOpen
+
+var float lastConfirmedSwingHigh = na
+var float lastConfirmedSwingLow = na
+if confirmedBrick
+    if not na(renkoPivotHigh)
+        lastConfirmedSwingHigh := renkoPivotHigh
+    if not na(renkoPivotLow)
+        lastConfirmedSwingLow := renkoPivotLow
+
+var bool longCloudPullbackArmed = false
+var bool shortCloudPullbackArmed = false
+bool priceTouchedCloud = emaPullbackTarget == "Cloud Zone (Any)" ? (renkoLow <= emaCloudTop and renkoHigh >= emaCloudBottom) :
+                         emaPullbackTarget == "Fast MA Only" ? (renkoLow <= emaFast and renkoHigh >= emaFast) :
+                         emaPullbackTarget == "Slow MA Only" ? (renkoLow <= emaSlow and renkoHigh >= emaSlow) :
+                         (fastMaSlopeInBricks > 0.4 ? (renkoLow <= emaFast and renkoHigh >= emaFast) : (renkoLow <= emaCloudTop and renkoHigh >= emaCloudBottom))
+float renkoRangeForQuality = math.max(renkoHigh - renkoLow, syminfo.mintick)
+float renkoCloseLocationForQuality = (renkoClose - renkoLow) / renkoRangeForQuality
+bool bullishRejectionQualityOK = not (improvedMode and usePullbackQuality) or renkoCloseLocationForQuality >= pullbackCloseLocation
+bool bearishRejectionQualityOK = not (improvedMode and usePullbackQuality) or renkoCloseLocationForQuality <= (1.0 - pullbackCloseLocation)
+bool model1LongSignal = false
+bool model1ShortSignal = false
+
+if confirmedBrick
+    if not emaCloudBullish
+        longCloudPullbackArmed := false
+    else if priceTouchedCloud
+        longCloudPullbackArmed := true
+    if not emaCloudBearish
+        shortCloudPullbackArmed := false
+    else if priceTouchedCloud
+        shortCloudPullbackArmed := true
+    model1LongSignal := enableEmaCloudPullback and emaCloudBullish and longCloudPullbackArmed and bullishRenkoBrick and renkoClose > emaCloudTop and bullishRejectionQualityOK and marketAllowsEntry
+    model1ShortSignal := enableEmaCloudPullback and emaCloudBearish and shortCloudPullbackArmed and bearishRenkoBrick and renkoClose < emaCloudBottom and bearishRejectionQualityOK and marketAllowsEntry
+    if model1LongSignal
+        longCloudPullbackArmed := false
+    if model1ShortSignal
+        shortCloudPullbackArmed := false
+
+var bool longSTRetestArmed = false
+var bool shortSTRetestArmed = false
+var float longSTRetestLevel = na
+var float shortSTRetestLevel = na
+bool model2LongSignal = false
+bool model2ShortSignal = false
+
+if confirmedBrick
+    if confirmedSTDirection >= 0 or na(confirmedSTDirection)
+        longSTRetestArmed := false
+        longSTRetestLevel := na
+    else if not na(confirmedSTValue) and renkoLow <= confirmedSTValue
+        longSTRetestArmed := true
+        longSTRetestLevel := confirmedSTValue
+    if confirmedSTDirection <= 0 or na(confirmedSTDirection)
+        shortSTRetestArmed := false
+        shortSTRetestLevel := na
+    else if not na(confirmedSTValue) and renkoHigh >= confirmedSTValue
+        shortSTRetestArmed := true
+        shortSTRetestLevel := confirmedSTValue
+    model2LongSignal := enableSupertrendRetest and longSTRetestArmed and bullishRenkoBrick and not na(longSTRetestLevel) and renkoClose > longSTRetestLevel and bullishRejectionQualityOK and marketAllowsEntry
+    model2ShortSignal := enableSupertrendRetest and shortSTRetestArmed and bearishRenkoBrick and not na(shortSTRetestLevel) and renkoClose < shortSTRetestLevel and bearishRejectionQualityOK and marketAllowsEntry
+    if model2LongSignal
+        longSTRetestArmed := false
+        longSTRetestLevel := na
+    if model2ShortSignal
+        shortSTRetestArmed := false
+        shortSTRetestLevel := na
+
+float breakoutBrickRange = math.max(renkoHigh - renkoLow, syminfo.mintick)
+float breakoutBodyRatio = math.abs(renkoClose - renkoOpen) / breakoutBrickRange
+bool breakoutStrengthOK = not (improvedMode and useBreakoutQuality) or breakoutBodyRatio >= minimumBreakoutBodyRatio
+float breakoutBuffer = safeRenkoBrickSize * breakoutBufferBricks
+bool model3LongSignal = enableSwingBreakout and confirmedBrick and not na(lastConfirmedSwingHigh) and bullishRenkoBrick and renkoClose > lastConfirmedSwingHigh + (improvedMode and useBreakoutQuality ? breakoutBuffer : 0.0) and renkoClose[1] <= lastConfirmedSwingHigh and breakoutStrengthOK and marketAllowsEntry
+bool model3ShortSignal = enableSwingBreakout and confirmedBrick and not na(lastConfirmedSwingLow) and bearishRenkoBrick and renkoClose < lastConfirmedSwingLow - (improvedMode and useBreakoutQuality ? breakoutBuffer : 0.0) and renkoClose[1] >= lastConfirmedSwingLow and breakoutStrengthOK and marketAllowsEntry
+
+int selectedLongEntryModel = model1LongSignal ? 1 : model2LongSignal ? 2 : model3LongSignal ? 3 : 0
+int selectedShortEntryModel = model1ShortSignal ? 1 : model2ShortSignal ? 2 : model3ShortSignal ? 3 : 0
+bool entryLongSignal = confirmedBrick and selectedLongEntryModel > 0 and cooldownAllowsEntry
+bool entryShortSignal = confirmedBrick and selectedShortEntryModel > 0 and cooldownAllowsEntry
+
+//====================================================
+// ORDER EXECUTION & SYNCHRONIZATION
+//====================================================
+int executionMinute = not na(time) ? time - (time % 60000) : na
+varip int lastExecutionMinute = na
+bool executionSlotAvailable = barstate.isconfirmed and (confirmedBrick or stPlusBullishSwitchThisBrick or stPlusBearishSwitchThisBrick) and not na(executionMinute) and (na(lastExecutionMinute) or executionMinute != lastExecutionMinute)
+
+varip int longEntryCount = 0
+varip int shortEntryCount = 0
+varip float activeOptionStrike = na
+varip float activeCalculatedQty = na
+varip string activeOptionSymbol = ""
+varip string activeOptionType = ""
+
+var float posEntryPrice = na
+var float posPeakPrice  = na
+var float posTargetPrice = na
+var float posTrailingSL  = na
+
+bool hasLongPosition = longEntryCount > 0
+bool hasShortPosition = shortEntryCount > 0
+bool hasPosition = hasLongPosition or hasShortPosition
+
+bool reversalToLong = hasShortPosition and entryLongSignal
+bool reversalToShort = hasLongPosition and entryShortSignal
+
+// Optional Renko Target / Trailing Execution
+if hasLongPosition
+    posPeakPrice := math.max(nz(posPeakPrice, high), high)
+    if enableRenkoTrailingSL and not na(posPeakPrice)
+        posTrailingSL := posPeakPrice - (renkoTrailDistanceBricks * safeRenkoBrickSize)
+    bool targetHit = enableRenkoTargetExit and not na(posTargetPrice) and high >= posTargetPrice
+    bool trailHit  = enableRenkoTrailingSL and not na(posTrailingSL) and (close < posTrailingSL or low <= posTrailingSL)
+    if targetHit or trailHit
+        strategy.close_all(comment=targetHit ? "TARGET HIT" : "TRAIL SL HIT")
+        longEntryCount := 0
+        shortEntryCount := 0
+        activeOptionStrike := na
+        activeCalculatedQty := na
+        activeOptionSymbol := ""
+        activeOptionType := ""
+        posEntryPrice := na
+        posPeakPrice := na
+        posTargetPrice := na
+        posTrailingSL := na
+        lastExecutionMinute := executionMinute
+
+else if hasShortPosition
+    posPeakPrice := math.min(nz(posPeakPrice, low), low)
+    if enableRenkoTrailingSL and not na(posPeakPrice)
+        posTrailingSL := posPeakPrice + (renkoTrailDistanceBricks * safeRenkoBrickSize)
+    bool targetHit = enableRenkoTargetExit and not na(posTargetPrice) and low <= posTargetPrice
+    bool trailHit  = enableRenkoTrailingSL and not na(posTrailingSL) and (close > posTrailingSL or high >= posTrailingSL)
+    if targetHit or trailHit
+        strategy.close_all(comment=targetHit ? "TARGET HIT" : "TRAIL SL HIT")
+        longEntryCount := 0
+        shortEntryCount := 0
+        activeOptionStrike := na
+        activeCalculatedQty := na
+        activeOptionSymbol := ""
+        activeOptionType := ""
+        posEntryPrice := na
+        posPeakPrice := na
+        posTargetPrice := na
+        posTrailingSL := na
+        lastExecutionMinute := executionMinute
+
+// Full Trend Reversal & Invalidation Exit (Primary Engine)
+if executionSlotAvailable and hasPosition and (reversalToLong or reversalToShort or stInvalidationEvent)
+    strategy.close_all(comment="TREND REVERSAL EXIT")
+    longEntryCount := 0
+    shortEntryCount := 0
+    activeOptionStrike := na
+    activeCalculatedQty := na
+    activeOptionSymbol := ""
+    activeOptionType := ""
+    posEntryPrice := na
+    posPeakPrice := na
+    posTargetPrice := na
+    posTrailingSL := na
+    lastExecutionMinute := executionMinute
+
+if executionSlotAvailable and not hasPosition
+    if entryLongSignal and enableBuy
+        float strike = f_calculate_option_strike(close, "CE")
+        float optQty = f_calculate_option_quantity(close, strike, "CE")
+        activeOptionStrike := strike
+        activeCalculatedQty := optQty
+        activeOptionType := "CE"
+        activeOptionSymbol := f_option_symbol(strike, "CE", manualExpiry)
+        strategy.entry(optionMode == "Buying" ? "BUY CE" : "SHORT PE", strategy.long, qty=optQty)
+        longEntryCount := 1
+        shortEntryCount := 0
+        lastExecutionMinute := executionMinute
+        lastEntryRenkoBrickCounter := confirmedRenkoBrickCounter
+        posEntryPrice := close
+        posPeakPrice  := high
+        posTargetPrice := close + (renkoTargetBricks * safeRenkoBrickSize)
+        posTrailingSL  := close - (renkoTrailDistanceBricks * safeRenkoBrickSize)
+
+    else if entryShortSignal and enableShort
+        float strike = f_calculate_option_strike(close, "PE")
+        float optQty = f_calculate_option_quantity(close, strike, "PE")
+        activeOptionStrike := strike
+        activeCalculatedQty := optQty
+        activeOptionType := "PE"
+        activeOptionSymbol := f_option_symbol(strike, "PE", manualExpiry)
+        strategy.entry(optionMode == "Buying" ? "BUY PE" : "SHORT CE", strategy.short, qty=optQty)
+        shortEntryCount := 1
+        longEntryCount := 0
+        lastExecutionMinute := executionMinute
+        lastEntryRenkoBrickCounter := confirmedRenkoBrickCounter
+        posEntryPrice := close
+        posPeakPrice  := low
+        posTargetPrice := close - (renkoTargetBricks * safeRenkoBrickSize)
+        posTrailingSL  := close + (renkoTrailDistanceBricks * safeRenkoBrickSize)
+
+// Plots & Shapes
+plotshape(showModelEntryLabels and entryLongSignal, title="LONG SIGNAL", text="LONG ENTRY", style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, size=size.small, force_overlay=true)
+plotshape(showModelEntryLabels and entryShortSignal, title="SHORT SIGNAL", text="SHORT ENTRY", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, size=size.small, force_overlay=true)

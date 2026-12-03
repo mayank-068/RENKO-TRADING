@@ -1,0 +1,8 @@
+Strategy Model,Total Trades,Win Rate (%),Profit Factor,Gross PnL (Rs),Net PnL (Rs),Cost Drag (Rs),Avg Net / Trade (Rs),Max Drawdown (Rs)
+2_PDH_Breakout_Only,67,47.76,1.52,277762.64,210004.47,67758.17,3134.4,102845.72
+4_Renko_Plus_PDH_Breakout,67,47.76,1.52,277762.64,210004.47,67758.17,3134.4,102845.72
+3_Pivot_Only_Breakout,92,47.83,1.07,138071.22,45202.53,92868.69,491.33,120575.89
+5_Renko_Plus_Pivot_Breakout,92,47.83,1.07,138071.22,45202.53,92868.69,491.33,120575.89
+7_Random_Selection_Baseline,118,51.69,1.02,136375.06,17257.29,119117.77,146.25,377409.26
+1_Renko_Only_Selection,118,51.69,0.98,96297.47,-22861.2,119158.67,-193.74,242542.81
+6_Full_Combined_Renko_Pivot_System,156,44.23,0.87,46461.87,-59540.84,106002.71,-381.67,99146.91

@@ -1,0 +1,7 @@
+Model,Total Trades,Win Rate (%),Profit Factor,Gross PnL (Rs),Cost Friction (Rs),Net PnL (Rs),Avg Net / Trade (Rs),Max Drawdown (Rs)
+Breakout Long (1-Brick),88,45.45,0.89,10381.74,57124.95,-46743.21,-531.17,110212.96
+Breakout Long (2-Bricks),75,48.0,0.74,-51526.93,52992.43,-104519.36,-1393.59,118607.86
+Breakdown Short (1-Brick),88,44.32,0.74,-40490.05,56309.01,-96799.06,-1099.99,199529.51
+Breakdown Short (2-Bricks),71,42.25,0.62,-105375.87,52000.81,-157376.68,-2216.57,225688.89
+Bidirectional Combined (1-Brick),176,44.89,0.82,-30108.31,113433.96,-143542.27,-815.58,244042.36
+Bidirectional Combined (2-Bricks),146,45.21,0.68,-156902.8,104993.24,-261896.04,-1793.81,318544.84

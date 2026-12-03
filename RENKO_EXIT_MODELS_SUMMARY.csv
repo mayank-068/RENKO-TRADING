@@ -1,0 +1,13 @@
+Exit Mechanism,Trades,Win Rate (%),Profit Factor,Net PnL (Rs),Avg Net / Trade (Rs),Max Drawdown (Rs)
+1. User: 5m 20 EMA Exit (Single close),118,37.29,0.8,-99388.43,-842.27,210369.22
+2. 5m 20 EMA Exit (2-Candle Confirmed),118,35.59,0.9,-54607.75,-462.78,206426.62
+3. 5m 50 EMA Exit,118,37.29,0.87,-80207.25,-679.72,271205.82
+4. 15m 20 EMA Exit,118,38.98,0.83,-119089.31,-1009.23,321314.49
+5. Renko Supertrend Flip Exit,118,40.68,0.77,-150132.35,-1272.31,289443.95
+6. Pure EOD Trend Ride (15:15 Close),118,41.53,0.82,-142361.91,-1206.46,368271.45
+1. User: 5m 20 EMA Exit (Single close) [Bull Mkt],62,37.1,0.81,-43629.02,-703.69,79959.79
+2. 5m 20 EMA Exit (2-Candle Confirmed) [Bull Mkt],62,35.48,0.87,-31779.59,-512.57,79648.33
+3. 5m 50 EMA Exit [Bull Mkt],62,40.32,0.95,-14077.16,-227.05,87466.88
+4. 15m 20 EMA Exit [Bull Mkt],62,45.16,0.99,-2718.75,-43.85,88258.68
+5. Renko Supertrend Flip Exit [Bull Mkt],62,46.77,0.9,-26402.85,-425.85,102468.54
+6. Pure EOD Trend Ride [Bull Mkt],62,50.0,1.2,50167.22,809.15,78456.06

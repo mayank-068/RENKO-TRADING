@@ -1,0 +1,9 @@
+Strategy Configuration,Trades,Win Rate (%),Profit Factor,Gross PnL (Rs),Friction (Rs),Net PnL (Rs),Avg Net/Trade (Rs),Max Drawdown (Rs)
+1. Unfiltered PDH Breakout Long,67,43.28,1.12,122411.21,68243.2,54168.01,808.48,126082.52
+2. Regime-Aligned PDH Breakout Long (Nifty >= 0%),36,52.78,1.99,177249.9,36757.93,140491.97,3902.55,56794.85
+3. Contrarian Long on Bear Market (Nifty < 0%),31,32.26,0.71,-54838.69,31485.27,-86323.96,-2784.64,159278.76
+4. Unfiltered PDL Breakdown Short,73,43.84,0.79,-45338.46,72948.83,-118287.29,-1620.37,131772.58
+5. Regime-Aligned PDL Breakdown Short (Nifty < 0%),36,66.67,4.33,329283.75,35825.26,293458.49,8151.62,32558.62
+6. Contrarian Short on Bull Market (Nifty >= 0%),37,21.62,0.15,-374622.21,37123.57,-411745.78,-11128.26,384282.31
+7. Unfiltered Bidirectional (Both Long & Short),140,43.57,0.94,77072.75,141192.03,-64119.28,-457.99,213565.75
+"8. REGIME-ALIGNED MASTER SYSTEM (Long on Bull, Short on Bear)",72,59.72,2.88,506533.65,72583.19,433950.46,6027.09,51804.89

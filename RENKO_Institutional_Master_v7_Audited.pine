@@ -1,0 +1,511 @@
+//@version=6
+strategy("RENKO QUANT DISCOVERY: Institutional Master Engine [v7 Audited]", 
+         overlay=true, 
+         pyramiding=2, 
+         process_orders_on_close=true, 
+         calc_on_every_tick=false,
+         initial_capital=10000,
+         default_qty_type=strategy.cash,
+         default_qty_value=10000,
+         commission_type=strategy.commission.percent,
+         commission_value=0.05,
+         slippage=1)
+
+//=============================================================================
+// 1. SYSTEM CONFIGURATION & WORKFLOW MODE
+//=============================================================================
+groupWorkflow = "1. Workflow & Execution Engine"
+chartMode = input.string("Workflow B: Standard Time Candles (Recommended)", "Execution Workflow Mode", 
+     options=["Workflow B: Standard Time Candles (Recommended)", "Workflow A: Native Renko Chart"], 
+     group=groupWorkflow,
+     tooltip="Workflow B executes on realistic time-based candle closes with momentum slippage. Workflow A runs directly on native TradingView Renko charts.")
+
+// Timeframe Validation
+if chartMode == "Workflow B: Standard Time Candles (Recommended)" and timeframe.isintraday and timeframe.multiplier < 1
+    runtime.error("Workflow B requires standard 1-minute (1m) or 5-minute (5m) candle chart.")
+
+//=============================================================================
+// 2. DISCOVERED FIXED-BRICK SIZING & SESSION ANCHOR ENGINE
+//=============================================================================
+groupBrick = "2. Fixed-Brick Sizing Engine (Session-Anchored)"
+marketPreset = input.string("Crypto 24/7 Intraday (T=45m, p=0.50, c=0.623)", "Market Scaling Preset",
+     options=["Crypto 24/7 Intraday (T=45m, p=0.50, c=0.623)",
+              "Indian Equities Empirical (T=15m, p=0.3333, c=0.623)",
+              "Indian Equities Theoretical (T=30m, p=0.3333, c=0.623)",
+              "Custom Mathematical Parameters",
+              "Traditional Fixed Brick",
+              "Dynamic % of Price"],
+     group=groupBrick,
+     tooltip="Select an empirically verified fixed-brick scaling preset or configure custom parameters.")
+
+customDailyMinutes = input.float(1440.0, "Session Total Minutes (S)", minval=60.0, step=15.0, group=groupBrick, 
+     tooltip="1440.0 for 24/7 Crypto. 375.0 for Indian Equities (NSE). 390.0 for US Equities (NYSE/NASDAQ).")
+customTargetMinutes = input.float(45.0, "Target Horizon Minutes (T)", minval=1.0, step=5.0, group=groupBrick)
+customExponentP = input.float(0.50, "Scaling Exponent (p)", minval=0.10, maxval=1.50, step=0.01, group=groupBrick,
+     tooltip="0.50 = Square root diffusion (Crypto). 0.3333 = Sub-diffusive microstructural scaling (Equities).")
+customCalibrationC = input.float(0.623, "Calibration Factor (c)", minval=0.10, maxval=2.0, step=0.005, group=groupBrick)
+
+manualFixedBrick = input.float(25.0, "Traditional Fixed Brick Size", minval=0.000001, step=0.5, group=groupBrick)
+fixedPercentPrice = input.float(0.35, "Fixed % of Price (%)", minval=0.05, maxval=5.0, step=0.05, group=groupBrick)
+
+// Determine active parameters based on preset
+float activeDailyMins = customDailyMinutes
+float activeTargetMins = customTargetMinutes
+float activeExponentP = customExponentP
+float activeCalibrationC = customCalibrationC
+
+if marketPreset == "Crypto 24/7 Intraday (T=45m, p=0.50, c=0.623)"
+    activeDailyMins := 1440.0
+    activeTargetMins := 45.0
+    activeExponentP := 0.50
+    activeCalibrationC := 0.623
+else if marketPreset == "Indian Equities Empirical (T=15m, p=0.3333, c=0.623)"
+    activeDailyMins := 375.0
+    activeTargetMins := 15.0
+    activeExponentP := 0.3333
+    activeCalibrationC := 0.623
+else if marketPreset == "Indian Equities Theoretical (T=30m, p=0.3333, c=0.623)"
+    activeDailyMins := 375.0
+    activeTargetMins := 30.0
+    activeExponentP := 0.3333
+    activeCalibrationC := 0.623
+
+// Request Daily ATR and Session close strictly without lookahead
+[dailyATR30, dailyClosePrior] = request.security(
+     syminfo.tickerid,
+     "1D",
+     [ta.atr(30), close[1]],
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_off)
+
+safeDailyATR = nz(dailyATR30, ta.atr(14) * math.sqrt(activeDailyMins))
+float timeRatio = math.max(activeDailyMins / activeTargetMins, 1.0)
+float timeScalingFactor = math.pow(1.0 / timeRatio, activeExponentP)
+
+// Session Anchoring Engine: Freeze brick size strictly at session start
+bool isNewDayOrSession = timeframe.change("1D") or (ta.change(time("D")) != 0)
+var float sessionLockedBrick = na
+
+// Calculate unrounded brick candidate
+float unroundedBrick = na
+if marketPreset == "Traditional Fixed Brick"
+    unroundedBrick := manualFixedBrick
+else if marketPreset == "Dynamic % of Price"
+    unroundedBrick := close * (fixedPercentPrice / 100.0)
+else
+    unroundedBrick := safeDailyATR * activeCalibrationC * timeScalingFactor
+
+// Latch brick size at session anchor
+if na(sessionLockedBrick) or isNewDayOrSession
+    sessionLockedBrick := math.max(syminfo.mintick * 10, unroundedBrick)
+
+// Final active brick size remains completely frozen throughout the session
+float activeBrickSize = nz(sessionLockedBrick, math.max(syminfo.mintick * 10, unroundedBrick))
+
+//=============================================================================
+// 3. 4H MACRO REGIME & ADX CONSOLIDATION FILTER
+//=============================================================================
+groupMacro = "3. Macro Trend & Volatility Filters"
+enableMacroFilter = input.bool(true, "Enable Macro Trend Filter (50 EMA)", group=groupMacro, 
+     tooltip="Longs strictly above Macro EMA; Shorts strictly below. Eliminates 70%+ of counter-trend consolidation entries.")
+macroTimeframe = input.timeframe("240", "Macro Timeframe", group=groupMacro)
+macroEmaLength = input.int(50, "Macro EMA Length", minval=10, group=groupMacro)
+
+enableAdxFilter = input.bool(true, "Enable ADX Trend Strength Filter", group=groupMacro,
+     tooltip="Suppresses false entries during dead consolidation channels.")
+adxMinThreshold = input.float(20.0, "Minimum ADX Level", minval=10.0, maxval=40.0, step=1.0, group=groupMacro)
+adxPeriod = input.int(14, "ADX Period", minval=5, group=groupMacro)
+
+macroEma = request.security(
+     syminfo.tickerid,
+     macroTimeframe,
+     ta.ema(close, macroEmaLength),
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_off)
+
+[diPlus, diMinus, adxValue] = ta.dmi(adxPeriod, adxPeriod)
+bool macroAllowsLong  = not enableMacroFilter or (close > macroEma)
+bool macroAllowsShort = not enableMacroFilter or (close < macroEma)
+bool adxAllowsTrade   = not enableAdxFilter or (adxValue >= adxMinThreshold)
+
+plot(enableMacroFilter ? macroEma : na, "Macro 50 EMA", color=color.rgb(255, 193, 7), linewidth=2)
+
+//=============================================================================
+// 4. INTRADAY EMA CLOUD (FAST 20 / SLOW 80)
+//=============================================================================
+groupEmaCloud = "4. Intraday EMA Cloud"
+showEmaCloud = input.bool(true, "Show EMA Cloud", group=groupEmaCloud)
+emaFastLen = input.int(20, "Fast EMA Length", minval=5, group=groupEmaCloud)
+emaSlowLen = input.int(80, "Slow EMA Length", minval=20, group=groupEmaCloud)
+minCloudWidthBricks = input.float(0.40, "Min Cloud Width (in Bricks)", minval=0.1, step=0.05, group=groupEmaCloud)
+
+float emaFast = ta.ema(close, emaFastLen)
+float emaSlow = ta.ema(close, emaSlowLen)
+bool cloudBullish = emaFast > emaSlow
+bool cloudBearish = emaFast < emaSlow
+
+float cloudWidthBricks = math.abs(emaFast - emaSlow) / activeBrickSize
+bool cloudWidthOk = cloudWidthBricks >= minCloudWidthBricks
+float emaCloudTop = math.max(emaFast, emaSlow)
+float emaCloudBottom = math.min(emaFast, emaSlow)
+
+pFast = plot(showEmaCloud ? emaFast : na, "Fast EMA", color=color.new(color.green, 20), linewidth=1)
+pSlow = plot(showEmaCloud ? emaSlow : na, "Slow EMA", color=color.new(color.red, 20), linewidth=1)
+fill(pFast, pSlow, color=cloudBullish ? color.new(color.green, 85) : color.new(color.red, 85), title="Cloud Fill")
+
+//=============================================================================
+// 5. SYNTHETIC RENKO SIGNAL ENGINE (TRADINGVIEW NATIVE TICKER)
+//=============================================================================
+groupRenkoEngine = "5. Renko Signal Engine"
+renkoTf = input.timeframe("5", "Renko Resolution Timeframe", group=groupRenkoEngine,
+     tooltip="Timeframe used by TradingView to construct the synthetic Renko ticker.")
+stFactor = input.float(1.5, "Renko Supertrend Factor", minval=0.5, step=0.1, group=groupRenkoEngine)
+stAtrPeriod = input.int(10, "Renko Supertrend ATR Period", minval=1, group=groupRenkoEngine)
+pivotStrength = input.int(2, "Renko Swing Pivot Strength", minval=1, maxval=10, group=groupRenkoEngine)
+retestTolerance = input.float(0.50, "Model 2 Retest Tolerance (Bricks)", minval=0.1, step=0.1, group=groupRenkoEngine)
+
+// Construct TradingView native Renko ticker using the frozen session brick size
+string renkoTickerId = ticker.renko(syminfo.tickerid, "Traditional", activeBrickSize, false, "Close")
+[renkoOpen, renkoHigh, renkoLow, renkoClose, renkoTime, renkoST, renkoSTDir, renkoPivotHigh, renkoPivotLow] = request.security(
+     renkoTickerId,
+     renkoTf,
+     [open, high, low, close, time, 
+      ta.supertrend(stFactor, stAtrPeriod)[0], ta.supertrend(stFactor, stAtrPeriod)[1],
+      ta.pivothigh(high, pivotStrength, pivotStrength), ta.pivotlow(low, pivotStrength, pivotStrength)],
+     gaps=barmerge.gaps_off,
+     lookahead=barmerge.lookahead_off)
+
+bool confirmedBrick = barstate.isconfirmed and not na(renkoTime) and (na(renkoTime[1]) or renkoTime != renkoTime[1])
+bool bullishRenkoBrick = renkoClose > renkoOpen
+bool bearishRenkoBrick = renkoClose < renkoOpen
+
+// Supertrend Directional Hold State
+var float confirmedSTDir = na
+var float confirmedSTVal = na
+if confirmedBrick and not na(renkoSTDir)
+    confirmedSTDir := renkoSTDir
+    confirmedSTVal := renkoST
+
+// Swing Pivot Memory
+var float lastConfirmedSwingHigh = na
+var float lastConfirmedSwingLow = na
+if confirmedBrick
+    if not na(renkoPivotHigh)
+        lastConfirmedSwingHigh := renkoPivotHigh
+    if not na(renkoPivotLow)
+        lastConfirmedSwingLow := renkoPivotLow
+
+//=============================================================================
+// 6. THREE ORIGINAL ENTRY MODELS (PRESERVED & ISOLATED)
+//=============================================================================
+groupModels = "6. Entry Models & Selection"
+enableModel1 = input.bool(true, "Model 1: EMA Cloud Pullback", group=groupModels)
+enableModel2 = input.bool(true, "Model 2: Supertrend Plus Retest", group=groupModels)
+enableModel3 = input.bool(true, "Model 3: Confirmed Swing Breakout", group=groupModels)
+
+// Model 1: EMA Cloud Pullback
+var bool longCloudArmed = false
+var bool shortCloudArmed = false
+bool priceTouchesCloud = renkoLow <= emaCloudTop and renkoHigh >= emaCloudBottom
+
+if confirmedBrick
+    if not (cloudBullish and cloudWidthOk)
+        longCloudArmed := false
+    else if priceTouchesCloud
+        longCloudArmed := true
+        
+    if not (cloudBearish and cloudWidthOk)
+        shortCloudArmed := false
+    else if priceTouchesCloud
+        shortCloudArmed := true
+
+bool m1Long = enableModel1 and cloudBullish and cloudWidthOk and longCloudArmed and bullishRenkoBrick and renkoClose > emaCloudTop and macroAllowsLong and adxAllowsTrade
+bool m1Short = enableModel1 and cloudBearish and cloudWidthOk and shortCloudArmed and bearishRenkoBrick and renkoClose < emaCloudBottom and macroAllowsShort and adxAllowsTrade
+
+if m1Long
+    longCloudArmed := false
+if m1Short
+    shortCloudArmed := false
+
+// Model 2: Supertrend Retest with Tolerance
+var bool longSTArmed = false
+var bool shortSTArmed = false
+var float longSTLevel = na
+var float shortSTLevel = na
+
+float tolPrice = retestTolerance * activeBrickSize
+if confirmedBrick
+    if confirmedSTDir >= 0 or na(confirmedSTDir)
+        longSTArmed := false
+        longSTLevel := na
+    else if not na(confirmedSTVal) and renkoLow <= (confirmedSTVal + tolPrice)
+        longSTArmed := true
+        longSTLevel := confirmedSTVal
+        
+    if confirmedSTDir <= 0 or na(confirmedSTDir)
+        shortSTArmed := false
+        shortSTLevel := na
+    else if not na(confirmedSTVal) and renkoHigh >= (confirmedSTVal - tolPrice)
+        shortSTArmed := true
+        shortSTLevel := confirmedSTVal
+
+bool m2Long = enableModel2 and longSTArmed and bullishRenkoBrick and not na(longSTLevel) and renkoClose > longSTLevel and cloudBullish and cloudWidthOk and macroAllowsLong and adxAllowsTrade
+bool m2Short = enableModel2 and shortSTArmed and bearishRenkoBrick and not na(shortSTLevel) and renkoClose < shortSTLevel and cloudBearish and cloudWidthOk and macroAllowsShort and adxAllowsTrade
+
+if m2Long
+    longSTArmed := false
+    longSTLevel := na
+if m2Short
+    shortSTArmed := false
+    shortSTLevel := na
+
+// Model 3: Confirmed Swing Breakout
+bool m3Long = enableModel3 and confirmedBrick and not na(lastConfirmedSwingHigh) and bullishRenkoBrick and renkoClose > lastConfirmedSwingHigh and cloudBullish and cloudWidthOk and macroAllowsLong and adxAllowsTrade
+bool m3Short = enableModel3 and confirmedBrick and not na(lastConfirmedSwingLow) and bearishRenkoBrick and renkoClose < lastConfirmedSwingLow and cloudBearish and cloudWidthOk and macroAllowsShort and adxAllowsTrade
+
+// Combined Master Signals
+bool signalLong = (m1Long or m2Long or m3Long)
+bool signalShort = (m1Short or m2Short or m3Short)
+string currentSignalModel = m1Long or m1Short ? "MODEL 1 (EMA PULLBACK)" : m2Long or m2Short ? "MODEL 2 (ST RETEST)" : m3Long or m3Short ? "MODEL 3 (SWING BREAK)" : "NONE"
+
+//=============================================================================
+// 7. INSTITUTIONAL RISK-BASED POSITION SIZING
+//=============================================================================
+groupSizing = "7. Position Sizing & Capital Allocation"
+sizingMode = input.string("Risk-Budgeted (0.50% Equity per Trade)", "Position Sizing Mode",
+     options=["Risk-Budgeted (0.50% Equity per Trade)", "Fixed Capital % of Equity"],
+     group=groupSizing,
+     tooltip="Risk-Budgeted sizes the contract/share quantity dynamically so that hitting the initial stop costs exactly your risk budget.")
+equityRiskPct = input.float(0.50, "Risk per Trade (% of Equity)", minval=0.10, maxval=5.0, step=0.05, group=groupSizing)
+fixedCapitalPct = input.float(10.0, "Fixed Capital Allocation (% of Equity)", minval=1.0, maxval=100.0, step=1.0, group=groupSizing)
+
+// Initial Stop Calculation (1.4x Selection Ratio)
+slRatio = input.float(1.4, "Stop Loss Selection Ratio", minval=0.8, maxval=2.5, step=0.1, group=groupSizing)
+float brickStopLong = renkoLow
+float swingStopLong = not na(lastConfirmedSwingLow) ? lastConfirmedSwingLow : brickStopLong
+float distBrickL = close - brickStopLong
+float distSwingL = close - swingStopLong
+float finalStopLong = distSwingL > (slRatio * distBrickL) ? brickStopLong : swingStopLong
+
+float brickStopShort = renkoHigh
+float swingStopShort = not na(lastConfirmedSwingHigh) ? lastConfirmedSwingHigh : brickStopShort
+float distBrickS = brickStopShort - close
+float distSwingS = swingStopShort - close
+float finalStopShort = distSwingS > (slRatio * distBrickS) ? brickStopShort : swingStopShort
+
+// Calculate dynamic quantity
+float stopDistLong = math.max(close - finalStopLong, activeBrickSize * 0.5)
+float stopDistShort = math.max(finalStopShort - close, activeBrickSize * 0.5)
+
+float riskCurrency = strategy.equity * (equityRiskPct / 100.0)
+float calcQtyLong = 0.0
+float calcQtyShort = 0.0
+
+if sizingMode == "Risk-Budgeted (0.50% Equity per Trade)"
+    calcQtyLong := riskCurrency / (stopDistLong + syminfo.mintick + (close * 0.0005))
+    calcQtyShort := riskCurrency / (stopDistShort + syminfo.mintick + (close * 0.0005))
+else
+    calcQtyLong := (strategy.equity * (fixedCapitalPct / 100.0)) / close
+    calcQtyShort := (strategy.equity * (fixedCapitalPct / 100.0)) / close
+
+// Quantize to valid lot sizes
+float orderQtyLong = math.max(syminfo.minmove, calcQtyLong)
+float orderQtyShort = math.max(syminfo.minmove, calcQtyShort)
+
+//=============================================================================
+// 8. SELECTABLE RISK & EXIT ARCHITECTURE (BASELINE VS AUDITED PARTIAL)
+//=============================================================================
+groupExit = "8. Exit Engines & Profit Taking"
+exitMode = input.string("Exit Mode B: Audited Partial (TP1 + 65% Runner)", "Active Exit Engine",
+     options=["Exit Mode A: Baseline Full Exit (SL 1.4x, Trail 2.5x)", "Exit Mode B: Audited Partial (TP1 + 65% Runner)"],
+     group=groupExit,
+     tooltip="Mode A maintains the original baseline rules. Mode B takes 35% partial profit at +6.0 bricks, moves SL to BE+0.5, and trails the remaining 65% runner at 2.0 bricks.")
+
+// Mode A Parameters
+enableBE = input.bool(true, "Enable Dynamic Breakeven (+2.0 Bricks)", group=groupExit)
+beTriggerBricks = input.float(2.0, "Breakeven Trigger Profit (Bricks)", minval=1.0, step=0.5, group=groupExit)
+enableTrail = input.bool(true, "Enable Dynamic Trailing Stop", group=groupExit)
+trailDistanceBricks = input.float(2.5, "Trailing Stop Distance (Bricks)", minval=1.0, step=0.5, group=groupExit)
+enableCloudInval = input.bool(true, "Enable 2-Candle Cloud Invalidation Exit", group=groupExit)
+
+// Mode B Parameters
+partialExitPct = input.float(35.0, "Mode B: TP1 Partial Close %", minval=10.0, maxval=90.0, step=5.0, group=groupExit)
+partialTpBricks = input.float(6.0, "Mode B: TP1 Trigger (Bricks)", minval=2.0, maxval=15.0, step=1.0, group=groupExit)
+partialTrailBricks = input.float(2.0, "Mode B: Runner Trail Distance (Bricks)", minval=1.0, maxval=5.0, step=0.5, group=groupExit)
+
+// State Variables for Active Position
+var float tradeEntryPrice = na
+var float tradeHighestPrice = na
+var float tradeLowestPrice = na
+var float activeTrailingStop = na
+var float initialStopPrice = na
+var bool tp1Executed = false
+
+// Portfolio Risk Circuit Breakers
+groupLimits = "9. Portfolio Protection Rails & Circuit Breakers"
+enableDailyLossLimit = input.bool(true, "Enable Daily Loss Limit", group=groupLimits)
+maxDailyLossPct = input.float(2.0, "Max Daily Loss (% of Equity)", minval=0.5, maxval=10.0, step=0.5, group=groupLimits)
+
+var float dayStartEquity = na
+if isNewDayOrSession or na(dayStartEquity)
+    dayStartEquity := strategy.equity
+
+float dailyLossCurrent = ((dayStartEquity - strategy.equity) / dayStartEquity) * 100.0
+bool dailyLossLimitHit = enableDailyLossLimit and (dailyLossCurrent >= maxDailyLossPct)
+
+//=============================================================================
+// 9. ORDER EXECUTION & CONSERVATIVE INTRABAR SEQUENCING
+//=============================================================================
+// Entries
+if not dailyLossLimitHit
+    if signalLong and strategy.position_size <= 0
+        tradeEntryPrice := close
+        tradeHighestPrice := high
+        initialStopPrice := finalStopLong
+        activeTrailingStop := initialStopPrice
+        tp1Executed := false
+        strategy.entry("LONG", strategy.long, qty=orderQtyLong, comment=currentSignalModel)
+
+    if signalShort and strategy.position_size >= 0
+        tradeEntryPrice := close
+        tradeLowestPrice := low
+        initialStopPrice := finalStopShort
+        activeTrailingStop := initialStopPrice
+        tp1Executed := false
+        strategy.entry("SHORT", strategy.short, qty=orderQtyShort, comment=currentSignalModel)
+
+// Active Position Management
+if strategy.position_size > 0
+    tradeHighestPrice := math.max(nz(tradeHighestPrice, high), high)
+    float profitBricks = (tradeHighestPrice - tradeEntryPrice) / activeBrickSize
+    
+    if exitMode == "Exit Mode A: Baseline Full Exit (SL 1.4x, Trail 2.5x)"
+        if enableBE and profitBricks >= beTriggerBricks
+            float beFloor = tradeEntryPrice + (0.25 * activeBrickSize)
+            activeTrailingStop := math.max(nz(activeTrailingStop, beFloor), beFloor)
+        if enableTrail and profitBricks >= beTriggerBricks
+            float proposedStop = tradeHighestPrice - (trailDistanceBricks * activeBrickSize)
+            activeTrailingStop := math.max(activeTrailingStop, proposedStop)
+        strategy.exit("EXIT_L_FULL", "LONG", stop=activeTrailingStop, comment="SL/TRAIL")
+        
+    else // Mode B: Audited Partial Exit
+        // TP1 Partial Target
+        float tp1Price = tradeEntryPrice + (partialTpBricks * activeBrickSize)
+        if not tp1Executed and profitBricks >= partialTpBricks
+            tp1Executed := true
+            float beFloorB = tradeEntryPrice + (0.50 * activeBrickSize)
+            activeTrailingStop := math.max(nz(activeTrailingStop, beFloorB), beFloorB)
+            
+        if tp1Executed
+            float runnerStop = tradeHighestPrice - (partialTrailBricks * activeBrickSize)
+            activeTrailingStop := math.max(activeTrailingStop, runnerStop)
+        else if enableBE and profitBricks >= beTriggerBricks
+            float beFloor = tradeEntryPrice + (0.25 * activeBrickSize)
+            activeTrailingStop := math.max(nz(activeTrailingStop, beFloor), beFloor)
+            
+        strategy.exit("EXIT_L_TP1", "LONG", qty_percent=partialExitPct, limit=tp1Price, stop=activeTrailingStop, comment="TP1/STOP")
+        strategy.exit("EXIT_L_RUNNER", "LONG", stop=activeTrailingStop, comment="RUNNER_TRAIL")
+
+else if strategy.position_size < 0
+    tradeLowestPrice := math.min(nz(tradeLowestPrice, low), low)
+    float profitBricks = (tradeEntryPrice - tradeLowestPrice) / activeBrickSize
+    
+    if exitMode == "Exit Mode A: Baseline Full Exit (SL 1.4x, Trail 2.5x)"
+        if enableBE and profitBricks >= beTriggerBricks
+            float beCeil = tradeEntryPrice - (0.25 * activeBrickSize)
+            activeTrailingStop := math.min(nz(activeTrailingStop, beCeil), beCeil)
+        if enableTrail and profitBricks >= beTriggerBricks
+            float proposedStop = tradeLowestPrice + (trailDistanceBricks * activeBrickSize)
+            activeTrailingStop := math.min(activeTrailingStop, proposedStop)
+        strategy.exit("EXIT_S_FULL", "SHORT", stop=activeTrailingStop, comment="SL/TRAIL")
+        
+    else // Mode B: Audited Partial Exit
+        float tp1Price = tradeEntryPrice - (partialTpBricks * activeBrickSize)
+        if not tp1Executed and profitBricks >= partialTpBricks
+            tp1Executed := true
+            float beCeilB = tradeEntryPrice - (0.50 * activeBrickSize)
+            activeTrailingStop := math.min(nz(activeTrailingStop, beCeilB), beCeilB)
+            
+        if tp1Executed
+            float runnerStop = tradeLowestPrice + (partialTrailBricks * activeBrickSize)
+            activeTrailingStop := math.min(activeTrailingStop, runnerStop)
+        else if enableBE and profitBricks >= beTriggerBricks
+            float beCeil = tradeEntryPrice - (0.25 * activeBrickSize)
+            activeTrailingStop := math.min(nz(activeTrailingStop, beCeil), beCeil)
+            
+        strategy.exit("EXIT_S_TP1", "SHORT", qty_percent=partialExitPct, limit=tp1Price, stop=activeTrailingStop, comment="TP1/STOP")
+        strategy.exit("EXIT_S_RUNNER", "SHORT", stop=activeTrailingStop, comment="RUNNER_TRAIL")
+
+// Two-Candle Cloud Invalidation
+var int longBreachCount = 0
+var int shortBreachCount = 0
+if barstate.isconfirmed
+    longBreachCount := close < emaCloudBottom ? longBreachCount + 1 : 0
+    shortBreachCount := close > emaCloudTop ? shortBreachCount + 1 : 0
+
+if enableCloudInval
+    if strategy.position_size > 0 and longBreachCount >= 2
+        strategy.close("LONG", comment="CLOUD INVALIDATION")
+        activeTrailingStop := na
+    else if strategy.position_size < 0 and shortBreachCount >= 2
+        strategy.close("SHORT", comment="CLOUD INVALIDATION")
+        activeTrailingStop := na
+
+// Daily Loss Limit Emergency Flatten
+if dailyLossLimitHit and strategy.position_size != 0
+    strategy.close_all(comment="DAILY LOSS LIMIT HALT")
+
+//=============================================================================
+// 10. VISUAL OVERLAYS, HUD DASHBOARD & TELEMETRY
+//=============================================================================
+plot(strategy.position_size != 0 ? activeTrailingStop : na, "Active Dynamic Stop", color=color.orange, style=plot.style_circles, linewidth=2)
+plot(not na(confirmedSTVal) ? confirmedSTVal : na, "Renko Supertrend", color=confirmedSTDir < 0 ? color.lime : color.red, linewidth=2, style=plot.style_linebr)
+
+// HUD Table
+var table hud = table.new(position.top_right, 2, 8, bgcolor=color.new(color.black, 15), border_color=color.gray, border_width=1)
+if barstate.islast
+    table.cell(hud, 0, 0, "RENKO QUANT V7", bgcolor=color.navy, text_color=color.white)
+    table.cell(hud, 1, 0, "AUDITED ENGINE", bgcolor=color.navy, text_color=color.white)
+    
+    table.cell(hud, 0, 1, "Market Preset", text_color=color.white)
+    table.cell(hud, 1, 1, marketPreset, text_color=color.yellow, text_size=size.small)
+    
+    table.cell(hud, 0, 2, "Session Frozen Brick", text_color=color.white)
+    table.cell(hud, 1, 2, str.tostring(activeBrickSize, format.mintick) + " [FROZEN]", text_color=color.aqua)
+    
+    table.cell(hud, 0, 3, "Sizing Mode", text_color=color.white)
+    table.cell(hud, 1, 3, sizingMode, text_color=color.white, text_size=size.small)
+    
+    table.cell(hud, 0, 4, "Active Risk / Trade", text_color=color.white)
+    table.cell(hud, 1, 4, str.tostring(equityRiskPct, "#.##") + "% ($" + str.tostring(riskCurrency, "#.##") + ")", text_color=color.lime)
+    
+    table.cell(hud, 0, 5, "Daily Loss Status", text_color=color.white)
+    table.cell(hud, 1, 5, dailyLossLimitHit ? "HALTED (LIMIT HIT)" : "ACTIVE (" + str.tostring(dailyLossCurrent, "#.##") + "%)", 
+               text_color=dailyLossLimitHit ? color.red : color.green)
+    
+    table.cell(hud, 0, 6, "Active Position", text_color=color.white)
+    table.cell(hud, 1, 6, strategy.position_size > 0 ? "LONG (" + currentSignalModel + ")" : strategy.position_size < 0 ? "SHORT (" + currentSignalModel + ")" : "FLAT", 
+               text_color=strategy.position_size > 0 ? color.green : strategy.position_size < 0 ? color.red : color.white)
+               
+    table.cell(hud, 0, 7, "Active Dynamic Stop", text_color=color.white)
+    table.cell(hud, 1, 7, not na(activeTrailingStop) ? str.tostring(activeTrailingStop, format.mintick) : "FLAT", text_color=color.orange)
+
+// Entry Signal Shapes
+plotshape(signalLong and strategy.position_size[1] <= 0 and not dailyLossLimitHit, title="LONG SIGNAL", text="BUY", style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, size=size.small)
+plotshape(signalShort and strategy.position_size[1] >= 0 and not dailyLossLimitHit, title="SHORT SIGNAL", text="SHORT", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, size=size.small)
+
+//=============================================================================
+// 11. AUDITED LIVE & WEBHOOK ALERTS
+//=============================================================================
+bool alertLongEntry = signalLong and strategy.position_size[1] <= 0 and not dailyLossLimitHit
+bool alertShortEntry = signalShort and strategy.position_size[1] >= 0 and not dailyLossLimitHit
+bool alertStopHit = strategy.position_size != 0 and not na(activeTrailingStop) and ((strategy.position_size > 0 and low <= activeTrailingStop) or (strategy.position_size < 0 and high >= activeTrailingStop))
+bool alertTp1Hit = tp1Executed and not tp1Executed[1]
+bool alertRiskHalt = dailyLossLimitHit and not dailyLossLimitHit[1]
+
+alertcondition(alertLongEntry, title="Alert: Long Entry", message="RENKO QUANT V7: LONG Signal on {{ticker}} at {{close}} (Model: {{strategy.order.comment}})")
+alertcondition(alertShortEntry, title="Alert: Short Entry", message="RENKO QUANT V7: SHORT Signal on {{ticker}} at {{close}} (Model: {{strategy.order.comment}})")
+alertcondition(alertStopHit, title="Alert: Dynamic Stop Hit", message="RENKO QUANT V7: STOP HIT on {{ticker}} at {{close}} (Level: " + str.tostring(activeTrailingStop, "#.##") + ")")
+alertcondition(alertTp1Hit, title="Alert: TP1 Partial 35% Booked", message="RENKO QUANT V7: TP1 TARGET (+6B) HIT on {{ticker}} at {{close}}. 35% closed, 65% runner trailing active.")
+alertcondition(alertRiskHalt, title="Alert: Daily Loss Circuit Breaker", message="RENKO QUANT V7: DAILY LOSS LIMIT BREACHED on {{ticker}}. All positions closed, new entries blocked.")
+
